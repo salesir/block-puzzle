@@ -1,0 +1,10 @@
+# OS / OneDrive cruft
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# editor and tooling config
+.claude/
+.vscode/
+.idea/
+*.log

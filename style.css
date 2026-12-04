@@ -1,0 +1,519 @@
+/* ---------------------------------------------------------------
+   Wood Block Puzzle
+   Three themes: Light, Dark, Bold (high contrast).
+   Nothing is encoded in colour alone, every control is >= 56px,
+   base text is 18px, no motion is required to understand the game.
+   --------------------------------------------------------------- */
+
+:root {
+  --paper:     #faf5ec;
+  --board:     #e0cfb2;
+  --cellEmpty: #f2e9d9;
+  --cellLine:  #cbb795;
+  --boxLine:   #9c8763;
+  --wood:      #8a5a32;
+  --woodTop:   #a97345;
+  --ink:       #2a2420;
+  --muted:     #645749;
+  --accent:    #275a4c;
+  --onAccent:  #ffffff;
+  --okLine:    #1f7a4d;
+  --okBg:      #d3ead9;
+  --badLine:   #b3261e;
+  --badBg:     #f3cfcb;
+  --flashLine: #c8891f;
+  --flashBg:   #ffe3a3;
+  --panel:     #ffffff;
+  --shelf:     #efe4d0;
+  --doomBg:    #d94f41;
+  --doomLine:  #7d1b12;
+  --pc: clamp(0.62rem, 3vw, 1.35rem);
+  --speed: .22s;
+}
+
+/* ---- Dark: warm and dim. The blocks glow, the background recedes. ---- */
+body.theme-dark {
+  --paper:     #16120e;
+  --board:     #2a2019;
+  --cellEmpty: #201912;
+  --cellLine:  #3a2e24;
+  --boxLine:   #5d4936;
+  --wood:      #c08a4a;
+  --woodTop:   #dca75f;
+  --ink:       #f3e9da;
+  --muted:     #b6a58d;
+  --accent:    #74c7a4;
+  --onAccent:  #11231c;
+  --okLine:    #74c7a4;
+  --okBg:      #27402f;
+  --badLine:   #e58578;
+  --badBg:     #45241f;
+  --flashLine: #e8b45c;
+  --flashBg:   #4a371c;
+  --panel:     #221a14;
+  --shelf:     #2e241b;
+  --doomBg:    #8e2f24;
+  --doomLine:  #ef9c90;
+}
+
+/* ---- Bold: maximum contrast for low vision. Deliberately stark. ---- */
+body.theme-bold {
+  --paper:     #ffffff;
+  --board:     #ffffff;
+  --cellEmpty: #ffffff;
+  --cellLine:  #000000;
+  --boxLine:   #000000;
+  --wood:      #141414;
+  --woodTop:   #141414;
+  --ink:       #000000;
+  --muted:     #000000;
+  --accent:    #000000;
+  --onAccent:  #ffffff;
+  --okLine:    #006b2d;
+  --okBg:      #bdf0d2;
+  --badLine:   #c00000;
+  --badBg:     #ffd6d6;
+  --flashLine: #000000;
+  --flashBg:   #ffe680;
+  --panel:     #ffffff;
+  --shelf:     #ffffff;
+  --doomBg:    #c00000;
+  --doomLine:  #000000;
+}
+
+* { box-sizing: border-box; }
+
+html { font-size: 18px; }
+
+body {
+  margin: 0;
+  padding: 0 0 1.5rem;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+  font-size: 1rem;
+  line-height: 1.45;
+  -webkit-text-size-adjust: 100%;
+  transition: background-color .25s, color .25s;
+}
+
+.sr {
+  position: absolute; width: 1px; height: 1px;
+  margin: -1px; padding: 0; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* ---------------- top bar ---------------- */
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .8rem;
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: .8rem 1rem .4rem;
+}
+
+.scores { display: flex; gap: .7rem; }
+
+.score-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 5.2rem;
+  padding: .3rem .65rem;
+  background: var(--panel);
+  border: 2px solid var(--cellLine);
+  border-radius: 12px;
+}
+
+.score-box .label {
+  font-size: .75rem;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.score-box strong {
+  font-size: 1.45rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.tools { display: flex; gap: .5rem; }
+
+.icon-btn {
+  min-width: 3.2rem;
+  min-height: 3.2rem;
+  padding: .2rem .55rem;
+  font-size: 1.1rem;
+  font-weight: 800;
+  font-family: inherit;
+  color: var(--accent);
+  background: var(--panel);
+  border: 2px solid var(--accent);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.icon-btn .plus { font-size: .8rem; vertical-align: super; }
+
+.theme-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  line-height: 1.1;
+}
+.theme-name {
+  font-size: .62rem;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+
+/* ---------------- layout ---------------- */
+
+main {
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: 0 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .55rem;
+}
+
+.playfield {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* the particle layer sits over the board and the shelf */
+.fx {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 5;
+}
+
+/* ---------------- board ---------------- */
+
+.board {
+  width: min(94vw, 30rem, 46vh);
+  aspect-ratio: 1 / 1;
+  display: grid;
+  grid-template-columns: repeat(9, 1fr);
+  padding: .4rem;
+  background: var(--board);
+  border: 3px solid var(--boxLine);
+  border-radius: 16px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.board:focus-visible { outline: 4px solid var(--accent); outline-offset: 3px; }
+
+.cell {
+  background: var(--cellEmpty);
+  border: 1px solid var(--cellLine);
+  transition: background-color var(--speed);
+}
+.cell.bt { border-top: 3px solid var(--boxLine); }
+.cell.bl { border-left: 3px solid var(--boxLine); }
+
+.cell.filled {
+  background: linear-gradient(170deg, var(--woodTop), var(--wood));
+  border-color: rgba(0,0,0,.28);
+  box-shadow: inset 0 2px 0 rgba(255,255,255,.22);
+}
+body.theme-bold .cell.filled {
+  background: var(--wood);
+  border: 2px solid #fff;
+  box-shadow: none;
+}
+
+/* the preview always shows the WHOLE piece, on top of anything else,
+   so what you see can never be a different shape from what you hold */
+.cell.preview {
+  background: var(--okBg);
+  box-shadow: inset 0 0 0 3px var(--okLine);
+  border-color: var(--okLine);
+}
+.cell.bad {
+  background: var(--badBg);
+  box-shadow: inset 0 0 0 3px var(--badLine);
+  border-color: var(--badLine);
+}
+.cell.flash {
+  background: var(--flashBg);
+  box-shadow: inset 0 0 0 3px var(--flashLine);
+}
+.cell.shake { animation: shake .19s linear; }
+.cell.hint { animation: pulse 1.1s ease-in-out infinite; }
+.cell.cursor { box-shadow: inset 0 0 0 4px var(--accent); }
+
+.cell.doom {
+  animation: doom 900ms ease-out both;
+  animation-delay: var(--d, 0ms);
+}
+@keyframes doom {
+  0%   { box-shadow: inset 0 0 0 0 var(--doomLine), inset 0 0 0 0 var(--doomBg); }
+  45%  { box-shadow: inset 0 0 0 4px var(--doomLine), inset 0 0 0 30px var(--doomBg); }
+  100% { box-shadow: inset 0 0 0 3px var(--doomLine), inset 0 0 0 30px var(--doomBg); }
+}
+
+@keyframes shake {
+  0%, 100% { transform: translate(0, 0); }
+  20% { transform: translate(-2px, 1px); }
+  40% { transform: translate(2px, -1px); }
+  60% { transform: translate(-2px, -1px); }
+  80% { transform: translate(2px, 1px); }
+}
+
+@keyframes pulse {
+  0%, 100% { box-shadow: inset 0 0 0 3px var(--okLine); background: var(--okBg); }
+  50%      { box-shadow: inset 0 0 0 5px var(--okLine); background: var(--cellEmpty); }
+}
+
+/* ---------------- the shelf cleared blocks fall onto ---------------- */
+
+.collector {
+  position: relative;
+  width: 100%;
+  height: 2.5rem;
+  margin-top: .6rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--shelf);
+  border: 2px solid var(--cellLine);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color .2s, background-color .2s;
+}
+.collector.active {
+  border-color: var(--accent);
+}
+.collector-label {
+  font-size: .76rem;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.collector.active .collector-label { color: var(--accent); }
+
+/* ---------------- status line ---------------- */
+
+.status {
+  margin: 0;
+  min-height: 2.7rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  max-width: 30rem;
+  font-size: 1.02rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.status.good { color: var(--okLine); }
+
+/* ---------------- tray ---------------- */
+
+.tray {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: .5rem;
+  width: 100%;
+  min-height: 5.4rem;
+  padding: .4rem;
+  background: var(--panel);
+  border: 2px solid var(--cellLine);
+  border-radius: 16px;
+  touch-action: none;
+}
+
+.piece {
+  flex: 1 1 0;
+  min-width: 2.5rem;
+  min-height: 4.6rem;
+  display: grid;
+  place-content: center;
+  padding: .3rem;
+  background: transparent;
+  border: 3px solid transparent;
+  border-radius: 14px;
+  cursor: grab;
+  touch-action: none;
+  transition: opacity .15s;
+}
+.piece:disabled { cursor: default; }
+.piece.selected {
+  border-color: var(--accent);
+  background: var(--okBg);
+}
+.piece.dragging { opacity: .25; }
+.piece:focus-visible { outline: 4px solid var(--accent); outline-offset: 2px; }
+
+.pieceGrid { display: grid; gap: 2px; }
+.pc {
+  width: var(--pc);
+  height: var(--pc);
+  border-radius: 4px;
+  background: linear-gradient(170deg, var(--woodTop), var(--wood));
+  box-shadow: inset 0 2px 0 rgba(255,255,255,.22);
+}
+/* :not(.empty) matters. Without it this rule outranks .pc.empty on
+   specificity (0,2,1 beats 0,2,0) and paints the blank padding squares
+   black too, so every piece showed as a solid rectangle in Bold mode. */
+body.theme-bold .pc:not(.empty) { background: var(--wood); box-shadow: none; border: 2px solid #fff; }
+.pc.empty { background: none; box-shadow: none; border: 0; }
+
+/* the piece that follows your finger */
+.ghost {
+  position: fixed;
+  top: 0; left: 0;
+  z-index: 50;
+  pointer-events: none;
+  opacity: .95;
+  filter: drop-shadow(0 6px 12px rgba(0,0,0,.4));
+}
+.ghost[hidden] { display: none; }
+
+/* ---------------- buttons ---------------- */
+
+/* Narrow first: board, then pieces, then options, stacked.
+   Three columns only once there is genuinely room for them. */
+.stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .6rem;
+  width: 100%;
+}
+.center {
+  order: 1;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.pieces { order: 2; width: 100%; }
+.options {
+  order: 3;
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+.options .btn { flex: 1 1 7rem; }
+
+/* Wide: options on the left, board in the middle, pieces on the right. */
+@media (min-width: 880px) {
+  main { max-width: 64rem; }
+
+  .playfield { min-height: 80vh; }
+
+  .stage {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 1.4rem;
+    width: auto;
+  }
+
+  .options {
+    order: 1;
+    width: auto;
+    flex: 0 0 11rem;
+    flex-direction: column;
+    flex-wrap: nowrap;
+  }
+  .options .btn { flex: 0 0 auto; }
+
+  .center { order: 2; width: auto; }
+
+  .pieces { order: 3; width: auto; flex: 0 0 11rem; }
+  .tray { flex-direction: column; min-height: 0; gap: .45rem; }
+  .piece { width: 100%; min-height: 5rem; }
+
+  /* keeps the shelf at the bottom, so cleared cubes still have a long fall */
+  .collector { margin-top: auto; }
+}
+
+.btn {
+  flex: 1 1 8rem;
+  min-height: 3.2rem;
+  padding: .55rem 1rem;
+  font-size: 1rem;
+  font-weight: 700;
+  font-family: inherit;
+  color: var(--accent);
+  background: var(--panel);
+  border: 2px solid var(--accent);
+  border-radius: 14px;
+  cursor: pointer;
+}
+.btn:hover:not(:disabled) { background: var(--okBg); }
+.btn:disabled { opacity: .4; cursor: default; }
+.btn-primary { background: var(--accent); color: var(--onAccent); }
+.btn-quiet { flex: 1 1 6rem; color: var(--muted); border-color: var(--cellLine); }
+
+/* ---------------- rules ---------------- */
+
+.rules {
+  width: 100%;
+  margin-top: .2rem;
+  font-size: .92rem;
+  color: var(--muted);
+}
+.rules summary {
+  min-height: 2.6rem;
+  display: flex;
+  align-items: center;
+  font-weight: 700;
+  cursor: pointer;
+}
+.rules ul { margin: 0 0 .5rem; padding-left: 1.3rem; }
+.rules li { margin-bottom: .35rem; }
+
+/* ---------------- game over ---------------- */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(10,8,6,.6);
+}
+.overlay[hidden] { display: none; }
+
+.panel {
+  width: min(92vw, 26rem);
+  padding: 1.5rem;
+  background: var(--panel);
+  border: 3px solid var(--accent);
+  border-radius: 18px;
+  text-align: center;
+}
+.panel h2 { margin: 0 0 .4rem; font-size: 1.55rem; }
+.panel p { margin: 0 0 1.2rem; font-size: 1.1rem; }
+.panel-actions { display: flex; flex-direction: column; gap: .55rem; }
+
+/* ---------------- motion ---------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
