@@ -100,6 +100,7 @@ var showCursor = false;
 var gameOver = false;
 var doomOn = false;
 var combo = 0;
+var clearedThisSet = false;
 var drag = null;
 var suppressClickUntil = 0;
 var prefs = { text: 0, theme: 0 };
@@ -208,7 +209,8 @@ function snapshot() {
     grid: grid.slice(),
     tray: tray.map(function (p) { return p ? { cells: p.cells } : null; }),
     score: score,
-    combo: combo
+    combo: combo,
+    clearedThisSet: clearedThisSet
   };
 }
 
@@ -231,6 +233,7 @@ function undo() {
   cubes.length = 0;
   resetShelf();
   comboRestore(s.combo || 0);
+  clearedThisSet = !!s.clearedThisSet;
   gameOver = false;
   clearDoom();
   hideOverlay();
@@ -298,7 +301,8 @@ function tryPlace(slot, r, c, radius) {
 
   var n = countClears(grid);
   if (n > 0) {
-    combo++;
+    combo += n;
+    clearedThisSet = true;
     var hits = clearedCells(grid);
     var chain = chainMult(combo);
     var at_once = n > 1 ? 4 : 1;
@@ -307,7 +311,7 @@ function tryPlace(slot, r, c, radius) {
     score += bonus;
     hits.forEach(function (i) { grid[i] = 0; });
 
-    if (combo >= 2) addRing();
+    while (comboRings.length < Math.min(combo - 1, MAX_RINGS)) addRing();
     comboHit(combo, mult);
 
     if (mult > 1) {
@@ -334,14 +338,18 @@ function tryPlace(slot, r, c, radius) {
       }, 190);
     }
   } else {
-
-    if (combo >= 2) say('Combo ended.');
-    combo = 0;
-    comboBreak();
     shout('', false);
   }
 
-  if (!tray.some(function (x) { return x; })) refill();
+  if (!tray.some(function (x) { return x; })) {
+    if (!clearedThisSet) {
+      if (combo >= 2) say('Combo ended.');
+      combo = 0;
+      comboBreak();
+    }
+    clearedThisSet = false;
+    refill();
+  }
   if (score > best) best = score;
 
   if (!movesLeft()) {
@@ -1139,6 +1147,7 @@ function comboRestore(level) {
 
 function comboReset() {
   combo = 0;
+  clearedThisSet = false;
   comboLevel = 0;
   comboAlpha = 0;
   comboHot = 0;
@@ -1577,6 +1586,7 @@ function save() {
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify({
       grid: grid, tray: tray, score: score, best: best,
+      combo: combo, clearedThisSet: clearedThisSet,
       undo: undoStack.slice(-40)
     }));
   } catch (err) {  }
@@ -1609,6 +1619,8 @@ function load() {
     shownScore = score;
     best = s.best | 0;
     undoStack = Array.isArray(s.undo) ? s.undo : [];
+    comboRestore(s.combo | 0);
+    clearedThisSet = !!s.clearedThisSet;
     if (!tray.some(function (x) { return x; })) refill();
     return true;
   } catch (err) { return false; }
