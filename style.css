@@ -1,10 +1,3 @@
-/* ---------------------------------------------------------------
-   Wood Block Puzzle
-   Three themes: Light, Dark, Bold (high contrast).
-   Nothing is encoded in colour alone, every control is >= 56px,
-   base text is 18px, no motion is required to understand the game.
-   --------------------------------------------------------------- */
-
 :root {
   --paper:     #faf5ec;
   --board:     #e0cfb2;
@@ -31,7 +24,6 @@
   --speed: .22s;
 }
 
-/* ---- Dark: warm and dim. The blocks glow, the background recedes. ---- */
 body.theme-dark {
   --paper:     #16120e;
   --board:     #2a2019;
@@ -56,7 +48,6 @@ body.theme-dark {
   --doomLine:  #ef9c90;
 }
 
-/* ---- Bold: maximum contrast for low vision. Deliberately stark. ---- */
 body.theme-bold {
   --paper:     #ffffff;
   --board:     #ffffff;
@@ -102,8 +93,6 @@ body {
   margin: -1px; padding: 0; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap; border: 0;
 }
-
-/* ---------------- top bar ---------------- */
 
 .topbar {
   display: flex;
@@ -172,8 +161,6 @@ body {
   text-transform: uppercase;
 }
 
-/* ---------------- layout ---------------- */
-
 main {
   max-width: 34rem;
   margin: 0 auto;
@@ -192,7 +179,6 @@ main {
   align-items: center;
 }
 
-/* the particle layer sits over the board and the shelf */
 .fx {
   position: absolute;
   inset: 0;
@@ -201,8 +187,6 @@ main {
   pointer-events: none;
   z-index: 5;
 }
-
-/* ---------------- board ---------------- */
 
 .board {
   width: min(94vw, 30rem, 46vh);
@@ -238,8 +222,6 @@ body.theme-bold .cell.filled {
   box-shadow: none;
 }
 
-/* the preview always shows the WHOLE piece, on top of anything else,
-   so what you see can never be a different shape from what you hold */
 .cell.preview {
   background: var(--okBg);
   box-shadow: inset 0 0 0 3px var(--okLine);
@@ -281,8 +263,6 @@ body.theme-bold .cell.filled {
   50%      { box-shadow: inset 0 0 0 5px var(--okLine); background: var(--cellEmpty); }
 }
 
-/* ---------------- the shelf cleared blocks fall onto ---------------- */
-
 .collector {
   position: relative;
   width: 100%;
@@ -310,8 +290,6 @@ body.theme-bold .cell.filled {
 }
 .collector.active .collector-label { color: var(--accent); }
 
-/* ---------------- status line ---------------- */
-
 .status {
   margin: 0;
   min-height: 2.7rem;
@@ -326,9 +304,6 @@ body.theme-bold .cell.filled {
 }
 .status.good { color: var(--okLine); }
 
-/* Everything the game used to narrate on screen now goes here instead:
-   read out to anyone using a screen reader, invisible to everyone else.
-   The visible line above is kept for the things worth celebrating. */
 .sr-only {
   position: absolute;
   width: 1px; height: 1px;
@@ -339,8 +314,6 @@ body.theme-bold .cell.filled {
   white-space: nowrap;
   border: 0;
 }
-
-/* ---------------- tray ---------------- */
 
 .tray {
   display: flex;
@@ -386,13 +359,10 @@ body.theme-bold .cell.filled {
   background: linear-gradient(170deg, var(--woodTop), var(--wood));
   box-shadow: inset 0 2px 0 rgba(255,255,255,.22);
 }
-/* :not(.empty) matters. Without it this rule outranks .pc.empty on
-   specificity (0,2,1 beats 0,2,0) and paints the blank padding squares
-   black too, so every piece showed as a solid rectangle in Bold mode. */
+
 body.theme-bold .pc:not(.empty) { background: var(--wood); box-shadow: none; border: 2px solid #fff; }
 .pc.empty { background: none; box-shadow: none; border: 0; }
 
-/* the piece that follows your finger */
 .ghost {
   position: fixed;
   top: 0; left: 0;
@@ -403,10 +373,6 @@ body.theme-bold .pc:not(.empty) { background: var(--wood); box-shadow: none; bor
 }
 .ghost[hidden] { display: none; }
 
-/* ---------------- buttons ---------------- */
-
-/* Narrow first: board, then pieces, then options, stacked.
-   Three columns only once there is genuinely room for them. */
 .stage {
   display: flex;
   flex-direction: column;
@@ -431,24 +397,16 @@ body.theme-bold .pc:not(.empty) { background: var(--wood); box-shadow: none; bor
 }
 .options .btn { flex: 1 1 7rem; }
 
-/* On a phone the shelf goes directly under the board. Left at the foot of
-   the page it is a long way down, and the cleared blocks rain across the
-   pieces and the buttons on the way -- "Show a move" sitting behind a
-   tumbling cube for three seconds. display:contents lifts the stage's
-   children up into the playfield so the shelf can be ordered between the
-   board and the pieces without moving anything in the markup. */
 @media (max-width: 879.98px) {
   .playfield { gap: .6rem; }
   .stage { display: contents; }
   .center    { order: 1; }
-  /* room above the shelf for the heap, so it never climbs over the line
-     of text -- which is exactly the line that says what was just scored */
+
   .collector { order: 2; margin-top: 2.8rem; }
   .pieces    { order: 3; }
   .options   { order: 4; }
 }
 
-/* Wide: options on the left, board in the middle, pieces on the right. */
 @media (min-width: 880px) {
   main { max-width: 64rem; }
 
@@ -478,7 +436,6 @@ body.theme-bold .pc:not(.empty) { background: var(--wood); box-shadow: none; bor
   .tray { flex-direction: column; min-height: 0; gap: .45rem; }
   .piece { width: 100%; min-height: 5rem; }
 
-  /* keeps the shelf at the bottom, so cleared cubes still have a long fall */
   .collector { margin-top: auto; }
 }
 
@@ -500,8 +457,6 @@ body.theme-bold .pc:not(.empty) { background: var(--wood); box-shadow: none; bor
 .btn-primary { background: var(--accent); color: var(--onAccent); }
 .btn-quiet { flex: 1 1 6rem; color: var(--muted); border-color: var(--cellLine); }
 
-/* ---------------- rules ---------------- */
-
 .rules {
   width: 100%;
   margin-top: .2rem;
@@ -517,8 +472,6 @@ body.theme-bold .pc:not(.empty) { background: var(--wood); box-shadow: none; bor
 }
 .rules ul { margin: 0 0 .5rem; padding-left: 1.3rem; }
 .rules li { margin-bottom: .35rem; }
-
-/* ---------------- game over ---------------- */
 
 .overlay {
   position: fixed;
@@ -543,8 +496,6 @@ body.theme-bold .pc:not(.empty) { background: var(--wood); box-shadow: none; bor
 .panel h2 { margin: 0 0 .4rem; font-size: 1.55rem; }
 .panel p { margin: 0 0 1.2rem; font-size: 1.1rem; }
 .panel-actions { display: flex; flex-direction: column; gap: .55rem; }
-
-/* ---------------- motion ---------------- */
 
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
