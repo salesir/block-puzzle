@@ -326,6 +326,20 @@ body.theme-bold .cell.filled {
 }
 .status.good { color: var(--okLine); }
 
+/* Everything the game used to narrate on screen now goes here instead:
+   read out to anyone using a screen reader, invisible to everyone else.
+   The visible line above is kept for the things worth celebrating. */
+.sr-only {
+  position: absolute;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ---------------- tray ---------------- */
 
 .tray {
@@ -417,6 +431,23 @@ body.theme-bold .pc:not(.empty) { background: var(--wood); box-shadow: none; bor
 }
 .options .btn { flex: 1 1 7rem; }
 
+/* On a phone the shelf goes directly under the board. Left at the foot of
+   the page it is a long way down, and the cleared blocks rain across the
+   pieces and the buttons on the way -- "Show a move" sitting behind a
+   tumbling cube for three seconds. display:contents lifts the stage's
+   children up into the playfield so the shelf can be ordered between the
+   board and the pieces without moving anything in the markup. */
+@media (max-width: 879.98px) {
+  .playfield { gap: .6rem; }
+  .stage { display: contents; }
+  .center    { order: 1; }
+  /* room above the shelf for the heap, so it never climbs over the line
+     of text -- which is exactly the line that says what was just scored */
+  .collector { order: 2; margin-top: 2.8rem; }
+  .pieces    { order: 3; }
+  .options   { order: 4; }
+}
+
 /* Wide: options on the left, board in the middle, pieces on the right. */
 @media (min-width: 880px) {
   main { max-width: 64rem; }
@@ -424,6 +455,7 @@ body.theme-bold .pc:not(.empty) { background: var(--wood); box-shadow: none; bor
   .playfield { min-height: 80vh; }
 
   .stage {
+    display: flex;
     flex-direction: row;
     align-items: flex-start;
     justify-content: center;

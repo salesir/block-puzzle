@@ -110,6 +110,7 @@ var cursor = { r: 4, c: 4 };
 var showCursor = false;
 var gameOver = false;
 var doomOn = false;
+var combo = 0;            /* placements in a row that cleared something */
 var drag = null;
 var suppressClickUntil = 0;
 var prefs = { text: 0, theme: 0 };
@@ -223,7 +224,8 @@ function snapshot() {
   return {
     grid: grid.slice(),
     tray: tray.map(function (p) { return p ? { cells: p.cells } : null; }),
-    score: score
+    score: score,
+    combo: combo
   };
 }
 
@@ -245,9 +247,11 @@ function undo() {
   flash = [];
   cubes.length = 0;
   resetShelf();
+  comboRestore(s.combo || 0);
   gameOver = false;
   clearDoom();
   hideOverlay();
+  shout('', false);
   say('Move taken back.');
   render();
   save();
@@ -317,22 +321,38 @@ function tryPlace(slot, r, c, radius) {
 
   var n = countClears(grid);
   if (n > 0) {
+    combo++;
     var hits = clearedCells(grid);
-    var bonus = 18 * n * n;
+    var chain = chainMult(combo);        /* 1, 2, 3, 4.5, 6.75 ... */
+    var at_once = n > 1 ? 4 : 1;         /* several lines in one move */
+    var mult = chain * at_once;
+    var bonus = Math.round(18 * n * n * mult);
     score += bonus;
     hits.forEach(function (i) { grid[i] = 0; });
-    say(n === 1 ? 'Nice! Cleared. +' + bonus
-                : 'Wonderful! ' + n + ' cleared at once. +' + bonus, true);
+
+    if (combo >= 2) addRing();
+    comboHit(combo, mult);
+
+    if (mult > 1) {
+      shout(comboWord(n, combo) + ' x' + trimMult(mult) + '  +' + bonus, true);
+      say((n > 1 ? n + ' cleared at once. ' : 'Cleared. ') +
+          combo + ' in a row, ' + trimMult(mult) + ' times. Plus ' + bonus + '.');
+    } else {
+      shout('Cleared  +' + bonus, true);
+      say('Cleared. Plus ' + bonus + '.');
+    }
 
     if (reducedMotion()) {
       shownScore = score;
     } else {
-      /* hold them on screen, shake, then break them into cubes */
+      /* hold them on screen, shake, then break them into cubes. The
+         multiplier rides along: a bigger payout breaks into more and
+         smaller pieces, so a long chain visibly showers the shelf. */
       flash = hits.slice();
       shaking = true;
       renderBoard();
       setTimeout(function () {
-        burst(hits, bonus);
+        burst(hits, bonus, mult);
         flash = [];
         shaking = false;
         renderBoard();
@@ -341,7 +361,10 @@ function tryPlace(slot, r, c, radius) {
   } else {
     /* Ordinary moves get no commentary. Constant praise for routine
        actions reads as condescending, and none of the big titles do it. */
-    say('');
+    if (combo >= 2) say('Combo ended.');
+    combo = 0;
+    comboBreak();
+    shout('', false);
   }
 
   if (!tray.some(function (x) { return x; })) refill();
@@ -354,6 +377,29 @@ function tryPlace(slot, r, c, radius) {
 
   render();
   save();
+}
+
+/* ---------------- combos ----------------
+   Clear on consecutive placements and the payout chains: the second is
+   worth double, and every one after that is half again on top. Clearing
+   more than one line in a single move is worth four times on its own,
+   and the two stack. */
+
+function chainMult(c) {
+  if (c <= 1) return 1;
+  return 2 * Math.pow(1.5, c - 2);
+}
+
+/* 4.5 rather than 4.5000000000000001, and 2 rather than 2.0 */
+function trimMult(m) {
+  return (Math.round(m * 10) / 10).toString();
+}
+
+function comboWord(n, c) {
+  if (c >= 5) return 'Unstoppable!';
+  if (c >= 3) return 'On a roll!';
+  if (n > 1) return n + ' at once!';
+  return 'Again!';
 }
 
 /* ---------------- end of game ---------------- */
@@ -375,6 +421,7 @@ function startDoom() {
       if (d > maxDelay) maxDelay = d;
     }
   }
+  shout('No more room.', false);
   say('No more room. This is how the board ended up.');
   renderBoard();
   setTimeout(showOverlay, maxDelay + 1200);
@@ -423,6 +470,7 @@ function applyHint(h) {
 var boardEl = document.getElementById('board');
 var trayEl = document.getElementById('tray');
 var statusEl = document.getElementById('status');
+var announceEl = document.getElementById('announce');
 var scoreEl = document.getElementById('score');
 var bestEl = document.getElementById('best');
 var undoBtn = document.getElementById('undoBtn');
@@ -451,12 +499,52 @@ var cellEls = [];
    =============================================================== */
 
 var cubes = [];
-var shelf = { floorY: 0, cols: 0, colW: 18, heights: [], w: 0, h: 0 };
+var shelf = { floorY: 0, w: 0, h: 0 };
 var fxRunning = false;
+var fxLast = 0;
+var fxFrame = 0;   /* simulated frames, not wall clock: see tickFx */
 var collectorTimer = null;
 var collectorRun = 0;
-var CUBES_PER_CELL = 6;
-var GRAVITY = 0.52;
+
+/* Tuned in canvas pixels per 1/60 s frame. The solver runs SUBSTEPS
+   smaller steps inside each frame, which is what keeps a deep pile from
+   shivering: one big step lets cubes sink into each other, and the
+   correction that pushes them back out is what you see as jitter. */
+var GRAVITY      = 0.62;
+var AIR          = 0.9975;  /* linear drag, per substep */
+var SPIN_DRAG    = 0.988;
+var WALL_BOUNCE  = 0.42;
+var FLOOR_BOUNCE = 0.34;
+var CUBE_BOUNCE  = 0.16;
+var FRICTION     = 0.30;
+var SUBSTEPS     = 3;
+var RELAX        = 3;       /* separation passes per substep */
+/* A cube counts as still by how far it actually moved this frame, not by
+   what its velocity says. In a pile several deep the separation passes
+   leave every cube with a little residual velocity for ever, so a test on
+   speed had cubes hovering just above the line and a big clear took seven
+   seconds to pay out. Distance moved is what the eye is judging anyway. */
+var SLEEP_D      = 0.28;    /* px per frame */
+var SLEEP_FRAMES = 7;
+var MAX_CUBES    = 320;     /* the most one clear may break into */
+var LIVE_CAP     = 360;     /* the most that may be in the air at once */
+var MAX_LIFE     = 420;     /* frames, after which a cube pays out regardless */
+
+/* Five ways a line can come apart, so the same clear never looks the
+   same twice. nextStyle() always steps by at least one, so you can
+   never get the same effect back to back. */
+var STYLES = ['burst', 'sweep', 'fountain', 'crumble', 'float'];
+var BIASES = ['random', 'left', 'right', 'small'];
+var styleAt = Math.floor(Math.random() * STYLES.length);
+var fxBias = 'random';
+var fxBigChip = 1;
+var fxCoarse = false;
+var fxTight = false;
+
+function nextStyle() {
+  styleAt = (styleAt + 1 + Math.floor(Math.random() * (STYLES.length - 1))) % STYLES.length;
+  return STYLES[styleAt];
+}
 
 function sizeCanvas() {
   var pf = playfield.getBoundingClientRect();
@@ -469,11 +557,22 @@ function sizeCanvas() {
 
   var col = collector.getBoundingClientRect();
   shelf.floorY = col.top - pf.top + 3;
+
+  /* the badge sits over the middle of the board, in the theme's own ink */
+  var b = boardEl.getBoundingClientRect();
+  comboCx = b.left - pf.left + b.width / 2;
+  comboCy = b.top - pf.top + b.height / 2;
+  comboSize = b.width * 0.30;
+  comboFont = getComputedStyle(document.body).fontFamily || 'sans-serif';
+  var acc = toRgb(themeColour('--accent'));
+  comboInk = rgbStr(acc);
+  /* The thickness behind the number has to read against the face. Bold's
+     accent is pure black, and darkening black gives black, so there the
+     thickness goes lighter instead -- the same problem the blocks had. */
+  comboInkDim = lumOf(acc) < 70 ? faceTone(acc, true) : faceTone(acc, false);
 }
 
 function resetShelf() {
-  shelf.heights = [];
-  for (var i = 0; i < shelf.cols; i++) shelf.heights[i] = 0;
   if (fxCtx) fxCtx.clearRect(0, 0, shelf.w, shelf.h);
   collector.classList.remove('active');
   collectorLabel.textContent = 'Points land here';
@@ -484,47 +583,296 @@ function themeColour(name) {
   return getComputedStyle(document.body).getPropertyValue(name).trim() || '#8a5a32';
 }
 
-function burst(hits, bonus) {
+/* The canvas normalises any colour string for us, so the themes can keep
+   using whatever notation reads best in the stylesheet. */
+function toRgb(str) {
+  fxCtx.fillStyle = '#8a5a32';
+  fxCtx.fillStyle = str;
+  var s = String(fxCtx.fillStyle);
+  if (s.charAt(0) === '#') {
+    return [parseInt(s.substr(1, 2), 16), parseInt(s.substr(3, 2), 16), parseInt(s.substr(5, 2), 16)];
+  }
+  var m = s.match(/[\d.]+/g);
+  return m ? [+m[0], +m[1], +m[2]] : [138, 90, 50];
+}
+
+function rgbStr(c) {
+  return 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')';
+}
+
+/* No two chips quite the same shade, which is what stops a pile reading
+   as a single brown mass. An absolute step rather than a percentage, so
+   it still varies the near-black blocks the Bold theme uses. */
+function jitter(rgb, d) {
+  var out = [], i, v;
+  for (i = 0; i < 3; i++) {
+    v = rgb[i] + d;
+    out.push(v < 0 ? 0 : (v > 255 ? 255 : Math.round(v)));
+  }
+  return out;
+}
+
+function lumOf(rgb) {
+  return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+}
+
+/* The lit top and the shaded side of a block. Scaling the colour works
+   on the wood themes, but Bold's blocks are all but black and black
+   times anything is still black: every face came out the same and the
+   cubes rendered as flat silhouettes. Where scaling has nothing to work
+   with, step by a fixed amount instead. */
+function faceTone(rgb, lit) {
+  var out = [], i, v, t;
+  for (i = 0; i < 3; i++) {
+    v = rgb[i];
+    if (lit) {
+      t = v * 1.26;
+      if (t - v < 40) t = v + 40;
+    } else {
+      t = v * 0.68;
+      if (v - t < 10) t = v - 10;      /* too dark to scale: step down flat */
+    }
+    out.push(t < 0 ? 0 : (t > 255 ? 255 : Math.round(t)));
+  }
+  return rgbStr(out);
+}
+
+/* How one cleared square breaks up. Mixed sizes are the whole point: a
+   pile of identical chips reads as a texture, a pile of chunks and
+   crumbs reads as rubble. 6 is a 2x2 chunk plus the 5 slots around it. */
+/* How finely a cleared square shatters. A combo multiplier pushes this up:
+   the same square breaks into 16 or 25 or 36 pieces instead of 4, so a long
+   chain visibly showers the shelf rather than just scoring more. */
+function densityGrid(mult) {
+  if (mult >= 10) return 6;
+  if (mult >= 5.5) return 5;
+  if (mult >= 2.8) return 4;
+  if (mult >= 1.8) return 3;
+  return 0;                 /* 0 means the usual mix */
+}
+
+function chipsFor(style, unit, coarse, tight, want) {
+  var out = [];
+  var i, j;
+
+  if (want > 0) {
+    /* An even grid of identical chips piles up like gravel. Vary the size
+       and nudge each one off its slot so a combo's finer shatter still
+       reads as broken rock rather than as a texture. */
+    var base = unit / want;
+    for (i = 0; i < want; i++) for (j = 0; j < want; j++) {
+      out.push({
+        fx: (j + 0.5 + (Math.random() - 0.5) * 0.42) / want,
+        fy: (i + 0.5 + (Math.random() - 0.5) * 0.42) / want,
+        size: base * (0.78 + Math.random() * 0.38)
+      });
+    }
+    return out;
+  }
+
+  var r = Math.random();
+  var n;
+  /* A row-plus-column-plus-box clear is twenty-odd squares at once. Break
+     those into chunks rather than crumbs: a pile that deep takes much
+     longer to go quiet, and the crumbs are too small to make out anyway.
+     On a phone the shelf is narrow, so the same number of chips heaps up
+     far higher -- high enough to bury the line of text above it. Fewer
+     and bigger there too. */
+  if (coarse)                    n = r < 0.75 ? 4 : 6;
+  else if (tight)                n = r < 0.7 ? 4 : 6;
+  else if (style === 'fountain') n = r < 0.6 ? 9 : 6;
+  else if (style === 'crumble')  n = r < 0.6 ? 4 : 6;
+  else                           n = r < 0.34 ? 4 : (r < 0.72 ? 6 : 9);
+
+  if (n === 4) {
+    for (i = 0; i < 2; i++) for (j = 0; j < 2; j++) {
+      out.push({ fx: (j + 0.5) / 2, fy: (i + 0.5) / 2, size: unit / 2 * 0.94 });
+    }
+    return out;
+  }
+  if (n === 9) {
+    for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) {
+      out.push({ fx: (j + 0.5) / 3, fy: (i + 0.5) / 3, size: unit / 3 * 0.94 });
+    }
+    return out;
+  }
+  /* one fat chunk somewhere in the square, crumbs for the rest */
+  var qr = Math.random() < 0.5 ? 0 : 1;
+  var qc = Math.random() < 0.5 ? 0 : 1;
+  out.push({ fx: (qc + 1) / 3, fy: (qr + 1) / 3, size: unit / 3 * 2 * 0.94 });
+  for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) {
+    if (i >= qr && i <= qr + 1 && j >= qc && j <= qc + 1) continue;
+    out.push({ fx: (j + 0.5) / 3, fy: (i + 0.5) / 3, size: unit / 3 * 0.94 });
+  }
+  return out;
+}
+
+function launch(style, q, ox, oy, idx) {
+  var sp, nx, ny, len;
+  /* Thrown-up chips are the whole charm of a single line going, but on a
+     twenty-square clear the same throw keeps ninety bodies in the air and
+     churning for seven seconds. Same shapes, less energy. */
+  var lift = fxCoarse ? 0.62 : 1;
+  /* A phone's shelf is a third the width, so the same throw drops
+     everything in one heap in the middle instead of spreading it along
+     the floor -- and a heap that tall climbs over whatever is above the
+     shelf. Throw them wider there and let them slide further. */
+  var spread = fxTight ? 2.3 : 1;
+
+  if (style === 'burst') {
+    len = Math.sqrt(ox * ox + oy * oy) || 1;
+    nx = ox / len + (Math.random() - 0.5) * 0.5;
+    ny = oy / len + (Math.random() - 0.5) * 0.5;
+    sp = (2.2 + Math.random() * 2.4) * lift;
+    q.vx = nx * sp * spread;
+    q.vy = ny * sp - (2.6 + Math.random() * 1.6) * lift;
+  } else if (style === 'sweep') {
+    q.delay = Math.min(idx * 3, 31);        /* frames, staggered along the line */
+    q.vx = (ox >= 0 ? 1 : -1) * (1.4 + Math.random() * 2.2) * spread;
+    q.vy = (-4.2 - Math.random() * 2.2) * lift;
+  } else if (style === 'fountain') {
+    q.vx = (Math.random() - 0.5) * 1.8 * spread;
+    q.vy = (-7.5 - Math.random() * 3.5) * lift;
+  } else if (style === 'crumble') {
+    q.vx = (Math.random() - 0.5) * 1.2 * spread;
+    q.vy = 0.4 + Math.random() * 1.2;
+  } else {                                  /* float */
+    q.vx = (Math.random() - 0.5) * 1.4 * spread;
+    q.vy = (-2.0 - Math.random() * 1.2) * lift;
+    q.gs = fxCoarse ? 0.62 : 0.40;          /* gravity eases in, slow-motion lift */
+  }
+}
+
+function burst(hits, bonus, mult) {
   sizeCanvas();
 
   var pf = playfield.getBoundingClientRect();
   var sample = cellEls[hits[0]].getBoundingClientRect();
-  var size = Math.max(6, sample.width / 3.1);
+  var unit = sample.width;
+  var style = nextStyle();
+  fxBias = BIASES[Math.floor(Math.random() * BIASES.length)];
 
-  shelf.colW = size;
-  shelf.cols = Math.max(1, Math.floor(shelf.w / size));
-  if (shelf.heights.length !== shelf.cols) resetShelf();
+  var topRgb = toRgb(themeColour('--woodTop'));
+  var bodyRgb = toRgb(themeColour('--wood'));
 
-  var total = hits.length * CUBES_PER_CELL;
-  var per = bonus / total;
-  var top = themeColour('--woodTop');
-  var body = themeColour('--wood');
-
-  hits.forEach(function (i) {
+  /* lay the chips out first, so every one can be told what it is worth */
+  var plan = [];
+  fxCoarse = hits.length > 12;
+  var coarse = fxCoarse;
+  fxTight = shelf.w < 560;
+  var tight = fxTight;
+  var want = densityGrid(mult || 1);
+  if (tight && want > 4) want = 4;      /* a phone's shelf cannot take more */
+  hits.forEach(function (i, ci) {
     var cr = cellEls[i].getBoundingClientRect();
-    for (var k = 0; k < CUBES_PER_CELL; k++) {
-      cubes.push({
-        x: cr.left - pf.left + Math.random() * Math.max(1, cr.width - size),
-        y: cr.top - pf.top + Math.random() * Math.max(1, cr.height - size),
-        vx: (Math.random() - 0.5) * 2.6,
-        vy: -Math.random() * 3.2 - 0.6,
-        rot: Math.random() * Math.PI,
-        vr: (Math.random() - 0.5) * 0.3,
-        size: size,
-        value: per,
-        colour: Math.random() < 0.5 ? top : body,
-        state: 'fall',
-        col: 0, restAt: 0, wait: 0, pop: 0, popAt: 0
-      });
+    var chips = chipsFor(style, unit, coarse, tight, want);
+    for (var k = 0; k < chips.length; k++) {
+      plan.push({ cr: cr, chip: chips[k], ci: ci });
     }
   });
 
+  /* What a narrow screen can take is a question of how deep the heap ends
+     up, not how many pieces there are -- four times as many pieces a
+     quarter of the size heap up to the same depth. So budget by area, and
+     thin at random so the mix of chunks and crumbs survives the cut. A
+     straight count would cap a combo's finer shatter down to nothing. */
+  var k2, swap, j2;
+  /* Shuffle before any cut. Taking the biggest and dropping the rest was
+     tidier to write but left every survivor the same size, which is the
+     gravel look the jitter above exists to avoid. */
+  for (k2 = plan.length - 1; k2 > 0; k2--) {
+    j2 = Math.floor(Math.random() * (k2 + 1));
+    swap = plan[k2]; plan[k2] = plan[j2]; plan[j2] = swap;
+  }
+  if (tight) {
+    var room = shelf.w * 26, used = 0, keep = [];
+    for (k2 = 0; k2 < plan.length; k2++) {
+      var a2 = plan[k2].chip.size * plan[k2].chip.size;
+      if (used + a2 > room && keep.length >= 16) break;
+      used += a2; keep.push(plan[k2]);
+    }
+    plan = keep;
+  }
+  if (plan.length > MAX_CUBES) plan.length = MAX_CUBES;
+
+  /* Each clear caps its own pieces, but the clears themselves can overlap:
+     keep a chain going and the next line breaks apart while the last lot
+     is still falling. Nothing bounded that, so a quick player on a long
+     combo could put six hundred bodies in the air at once. Settle up
+     whatever is nearest to done to make room -- they pay out their points
+     on the way, so nothing is lost but the last half second of their fall. */
+  makeRoom(cubes.length + plan.length - LIVE_CAP);
+
+  var per = bonus / plan.length;
+  fxBigChip = 1;
+  for (var n = 0; n < plan.length; n++) {
+    if (plan[n].chip.size > fxBigChip) fxBigChip = plan[n].chip.size;
+  }
+
+  plan.forEach(function (p, idx) {
+    var size = Math.max(5, p.chip.size);
+    var cx = p.cr.left - pf.left + p.chip.fx * p.cr.width;
+    var cy = p.cr.top - pf.top + p.chip.fy * p.cr.height;
+    var base = jitter(Math.random() < 0.45 ? topRgb : bodyRgb,
+                      (Math.random() - 0.5) * 26);
+
+    var q = {
+      x: cx, y: cy,
+      px: cx, py: cy,
+      vx: 0, vy: 0,
+      r: size / 2 * 0.95,
+      size: size,
+      m: size * size,
+      rot: Math.random() * Math.PI * 2,
+      vr: (Math.random() - 0.5) * 0.34,
+      yaw: Math.random() * Math.PI * 2,
+      vyaw: (Math.random() - 0.5) * 0.17,
+      gs: 1,
+      face: rgbStr(base),
+      top: faceTone(base, true),
+      side: faceTone(base, false),
+      /* Bold's blocks are near-black, where even a flat step leaves the
+         three faces close together. Draw the edges in as well, the same
+         way that theme outlines the blocks on the board. */
+      edge: lumOf(base) < 70 ? faceTone(base, true) : null,
+      value: per,
+      state: 'fall',
+      touched: false,
+      still: 0,
+      delay: 0,
+      born: -1,
+      restAt: 0, wait: 0, pop: 0, popAt: 0
+    };
+    launch(style, q, p.chip.fx - 0.5, p.chip.fy - 0.5, p.ci);
+    cubes.push(q);
+  });
+
+  for (var b = 0; b < cubes.length; b++) {
+    if (cubes[b].born === -1) cubes[b].born = fxFrame;
+  }
+
   startFx();
+}
+
+/* pop first, then whatever has already landed, and only then anything
+   still in the air -- so what disappears early is what was nearly gone */
+function doneness(q) {
+  return q.state === 'pop' ? 0 : (q.state === 'rest' ? 1 : 2);
+}
+
+function makeRoom(n) {
+  if (n <= 0 || !cubes.length) return;
+  cubes.sort(function (a, b) { return doneness(a) - doneness(b); });
+  while (n > 0 && cubes.length) {
+    convert(cubes.shift());
+    n--;
+  }
 }
 
 function startFx() {
   if (fxRunning) return;
   fxRunning = true;
+  fxLast = performance.now();
   requestAnimationFrame(tickFx);
 }
 
@@ -543,79 +891,342 @@ function convert(q) {
   }, 900);
 }
 
-function tickFx() {
-  var now = performance.now();
+/* Broad phase. Without it this is every cube against every other cube,
+   which is 50,000 checks a frame on a big clear. The grid cell is the
+   widest chip, so a pair that can touch always shares or neighbours one. */
+var fxGrid = {};
+var fxCell = 24;
+
+function rebuildGrid() {
+  fxGrid = {};
+  fxCell = 8;
   var i, q;
-
-  for (i = cubes.length - 1; i >= 0; i--) {
+  for (i = 0; i < cubes.length; i++) {
+    if (cubes[i].size > fxCell) fxCell = cubes[i].size;
+  }
+  for (i = 0; i < cubes.length; i++) {
     q = cubes[i];
+    if (q.state === 'pop') continue;
+    var k = Math.floor(q.x / fxCell) + ':' + Math.floor(q.y / fxCell);
+    if (fxGrid[k]) fxGrid[k].push(i); else fxGrid[k] = [i];
+  }
+}
 
-    if (q.state === 'fall') {
-      q.vy += GRAVITY;
-      q.x += q.vx;
-      q.y += q.vy;
-      q.rot += q.vr;
+function solvePair(a, b) {
+  var dx = b.x - a.x, dy = b.y - a.y;
+  var d2 = dx * dx + dy * dy;
+  var rr = a.r + b.r;
+  if (d2 >= rr * rr) return;
+  if (d2 < 0.0001) { b.x += 0.3; b.y -= 0.3; return; }
 
-      if (q.x < 0) { q.x = 0; q.vx = -q.vx * 0.5; }
-      if (q.x + q.size > shelf.w) { q.x = shelf.w - q.size; q.vx = -q.vx * 0.5; }
+  var d = Math.sqrt(d2);
+  var nx = dx / d, ny = dy / d;
+  /* A chip still waiting for its turn to launch is a block that has not
+     broken yet: immovable, and debris bounces off it. Letting flying
+     chips pass straight through it instead left them deep inside it on
+     the frame it did launch, which came out as a visible jolt. */
+  var ima = a.delay ? 0 : 1 / a.m;
+  var imb = b.delay ? 0 : 1 / b.m;
+  var ims = ima + imb;
+  if (ims === 0) return;
 
-      var col = clamp(Math.floor((q.x + q.size / 2) / shelf.colW), 0, shelf.cols - 1);
-      var rest = shelf.floorY - (shelf.heights[col] || 0) - q.size;
+  /* push them apart by mass share, not halfway: a crumb bounces off a
+     chunk rather than shoving it aside */
+  var sep = (rr - d) * 0.8 / ims;
+  a.x -= nx * sep * ima; a.y -= ny * sep * ima;
+  b.x += nx * sep * imb; b.y += ny * sep * imb;
+  if (!a.delay) a.touched = true;
+  if (!b.delay) b.touched = true;
 
-      if (q.y >= rest) {
-        q.y = rest;
-        if (Math.abs(q.vy) > 2.6) {
-          q.vy = -q.vy * 0.3;      /* one lively bounce, then it settles */
-          q.vx *= 0.6;
-          q.vr *= 0.5;
-        } else {
-          q.vy = 0; q.vx = 0; q.vr = 0;
-          q.col = col;
-          shelf.heights[col] = (shelf.heights[col] || 0) + q.size * 0.9;
-          q.state = 'rest';
-          q.restAt = now;
-          q.wait = 500 + Math.random() * 500;   /* 0.5 - 1.0s once still */
+  var rvx = b.vx - a.vx, rvy = b.vy - a.vy;
+  var vn = rvx * nx + rvy * ny;
+  if (vn >= 0) return;
+
+  /* bounce fades out as the collision gets gentler, so a settling pile
+     goes quiet instead of simmering forever */
+  var e = CUBE_BOUNCE * Math.min(1, Math.abs(vn) / 4);
+  var jn = -(1 + e) * vn / ims;
+  a.vx -= nx * jn * ima; a.vy -= ny * jn * ima;
+  b.vx += nx * jn * imb; b.vy += ny * jn * imb;
+
+  var tx = -ny, ty = nx;
+  var jt = -(rvx * tx + rvy * ty) * FRICTION / ims;
+  a.vx -= tx * jt * ima; a.vy -= ty * jt * ima;
+  b.vx += tx * jt * imb; b.vy += ty * jt * imb;
+  a.vr -= jt * 0.02 * ima;
+  b.vr += jt * 0.02 * imb;
+}
+
+function solveAll() {
+  var i, gi, gj, k, bucket, oi, q;
+  for (i = 0; i < cubes.length; i++) {
+    q = cubes[i];
+    if (q.state === 'pop') continue;
+    var cx = Math.floor(q.x / fxCell), cy = Math.floor(q.y / fxCell);
+    for (gi = -1; gi <= 1; gi++) {
+      for (gj = -1; gj <= 1; gj++) {
+        bucket = fxGrid[(cx + gi) + ':' + (cy + gj)];
+        if (!bucket) continue;
+        for (k = 0; k < bucket.length; k++) {
+          oi = bucket[k];
+          if (oi <= i) continue;          /* each pair once */
+          solvePair(q, cubes[oi]);
         }
-      }
-    } else if (q.state === 'rest') {
-      if (now - q.restAt >= q.wait) {
-        q.state = 'pop';
-        q.popAt = now;
-        shelf.heights[q.col] = Math.max(0, shelf.heights[q.col] - q.size * 0.9);
-      }
-    } else {
-      q.pop = (now - q.popAt) / 200;
-      if (q.pop >= 1) {
-        cubes.splice(i, 1);
-        convert(q);
-        continue;
       }
     }
   }
+}
 
-  fxCtx.clearRect(0, 0, shelf.w, shelf.h);
-  for (i = 0; i < cubes.length; i++) {
-    q = cubes[i];
-    var s = q.size * (q.state === 'pop' ? (1 - q.pop) : 1);
-    if (s <= 0.5) continue;
-    fxCtx.save();
-    fxCtx.globalAlpha = q.state === 'pop' ? Math.max(0, 1 - q.pop) : 1;
-    fxCtx.translate(q.x + q.size / 2, q.y + q.size / 2);
-    fxCtx.rotate(q.rot);
-    fxCtx.fillStyle = q.colour;
-    roundRect(fxCtx, -s / 2, -s / 2, s, s, Math.max(1, s * 0.24));
-    fxCtx.fill();
-    fxCtx.restore();
+/* Walls either side and the shelf underneath. bounce is off on the
+   tidy-up pass, where only the position should be corrected. */
+function bounds(q, bounce) {
+  if (q.x - q.r < 0) {
+    q.x = q.r;
+    if (bounce) { q.vx = Math.abs(q.vx) * WALL_BOUNCE; q.vr = -q.vr * 0.7; q.touched = true; }
+  } else if (q.x + q.r > shelf.w) {
+    q.x = shelf.w - q.r;
+    if (bounce) { q.vx = -Math.abs(q.vx) * WALL_BOUNCE; q.vr = -q.vr * 0.7; q.touched = true; }
   }
 
-  if (cubes.length) {
+  if (q.y + q.r > shelf.floorY) {
+    q.y = shelf.floorY - q.r;
+    if (bounce) {
+      q.touched = true;
+      if (q.vy > 0) {
+        q.vy = -q.vy * FLOOR_BOUNCE * Math.min(1, q.vy / 5);
+        q.vx *= fxTight ? 0.94 : 0.84;      /* ground friction */
+        q.vr = q.vr * 0.55 - q.vx * 0.014;  /* and it rolls rather than slides */
+      }
+    }
+  }
+}
+
+function step(h) {
+  var i, q;
+  for (i = 0; i < cubes.length; i++) {
+    q = cubes[i];
+    if (q.state === 'pop' || q.delay) continue;
+
+    if (q.gs < 1) q.gs += (1 - q.gs) * 0.03;
+    q.vy += GRAVITY * q.gs * h;
+    q.vx *= AIR; q.vy *= AIR;
+    q.x += q.vx * h;
+    q.y += q.vy * h;
+    q.rot += q.vr * h;
+    q.yaw += q.vyaw * h;
+    q.vr *= SPIN_DRAG;
+    q.vyaw *= SPIN_DRAG;
+
+    bounds(q, true);
+  }
+
+  /* one grid, several separation passes over it: rebuilding the grid
+     between passes costs more than it buys when nothing has moved far */
+  rebuildGrid();
+  /* Ease off the separation passes when the screen is swamped. Three of
+     them keep a deep pile of big chunks crisp, but at this many bodies
+     they are mostly very small ones in a shallow spread, where two is
+     indistinguishable -- and the third would cost a dropped frame on the
+     sort of tablet this is meant to be played on. */
+  var passes = cubes.length > 220 ? 2 : RELAX;
+  for (i = 0; i < passes; i++) solveAll();
+
+  /* and hold the walls again afterwards: a chip squeezed in a tight pile
+     gets pushed somewhere, and without this it is pushed into the shelf */
+  for (i = 0; i < cubes.length; i++) {
+    if (cubes[i].state !== 'pop') bounds(cubes[i], false);
+  }
+}
+
+/* The 0.5-1.0s hold once a cube stops moving, counted in frames rather
+   than milliseconds. Wall clock is wrong here: when the browser throttles
+   its animation frames the physics slows down with it, and a cube whose
+   timer kept running in real time would vanish in mid-air. Which cube
+   goes first is varied per clear: left to right, right to left, crumbs
+   before chunks, or no order at all. */
+var POP_FRAMES = 13;                      /* ~220ms of shrinking away */
+function holdFor(q) {
+  var ms;
+  if (fxBias === 'left')       ms = 430 + (q.x / Math.max(1, shelf.w)) * 530;
+  else if (fxBias === 'right') ms = 430 + (1 - q.x / Math.max(1, shelf.w)) * 530;
+  else if (fxBias === 'small') ms = 420 + (q.size / Math.max(1, fxBigChip)) * 540;
+  else                         ms = 500 + Math.random() * 500;
+  return Math.round(ms / 16.7);
+}
+
+/* One simulated frame: step the solver, then let every cube move along
+   its fall -> rest -> pop life. Kept apart from the rAF wrapper so the
+   whole effect can be stepped synchronously, which is the only way to
+   measure it: a browser throttles animation frames whenever the page is
+   not being painted, and that would make any timing read off it a lie. */
+function fxAdvance(frames) {
+  var f, i, sb, q;
+  for (f = 0; f < frames; f++) {
+    fxFrame++;
+
+    for (i = 0; i < cubes.length; i++) {
+      q = cubes[i];
+      if (q.delay) q.delay--;
+      q.px = q.x; q.py = q.y;     /* where it was, to see how far it goes */
+    }
+    comboStep();
+    for (sb = 0; sb < SUBSTEPS; sb++) step(1 / SUBSTEPS);
+
+    for (i = cubes.length - 1; i >= 0; i--) {
+      q = cubes[i];
+      if (q.delay) continue;
+
+      if (q.state === 'fall') {
+        var moved = Math.abs(q.x - q.px) + Math.abs(q.y - q.py);
+        /* touched matters: a cube at the top of its arc has barely moved
+           either, and that is not the same as having landed.
+           Decay rather than reset: the pile slumps every time a cube
+           underneath it vanishes, and a cube that was all but settled
+           should not have to serve its whole wait again over one nudge. */
+        if (q.touched && moved < SLEEP_D) q.still++;
+        else if (q.still > 0) q.still -= 2;
+        if (q.still < 0) q.still = 0;
+        if (q.still >= SLEEP_FRAMES) {
+          q.state = 'rest';
+          q.restAt = fxFrame;
+          q.wait = holdFor(q);
+        } else if (fxFrame - q.born > MAX_LIFE) {
+          /* a chip wedged somewhere it should not be still owes its points */
+          q.state = 'rest'; q.restAt = fxFrame; q.wait = 0;
+        }
+      } else if (q.state === 'rest') {
+        /* it keeps being simulated while it waits, so the pile slumps
+           into the gaps as the cubes beneath it vanish */
+        if (fxFrame - q.restAt >= q.wait) {
+          q.state = 'pop';
+          q.popAt = fxFrame;
+        }
+      } else {
+        q.pop = (fxFrame - q.popAt) / POP_FRAMES;
+        if (q.pop >= 1) {
+          cubes.splice(i, 1);
+          convert(q);
+          continue;
+        }
+        q.y -= 0.45;                 /* a last little lift as it goes */
+        q.rot += q.vr * 0.4;
+      }
+    }
+
+    /* the cubes carry a fraction of a point each; once the last one has
+       gone, hand over whatever rounding left behind */
+    if (!cubes.length && shownScore !== score) {
+      shownScore = score;
+      paintScore();
+    }
+  }
+}
+
+function tickFx() {
+  var now = performance.now();
+
+  /* Catch up if a frame was dropped or the display runs at 120Hz, but
+     never simulate more than three frames at once. */
+  fxAdvance(clamp(Math.round((now - fxLast) / 16.7), 1, 3));
+  fxLast = now;
+
+  draw();
+
+  if (cubes.length || comboVisible()) {
     requestAnimationFrame(tickFx);
   } else {
     fxRunning = false;
-    shownScore = score;      /* never let rounding leave a point behind */
-    paintScore();
+    fxCtx.clearRect(0, 0, shelf.w, shelf.h);
     resetShelf();
   }
+}
+
+/* ---- drawing: flat canvas, but each chip is a little solid cube ----
+   Three faces, and the front one narrows as the cube turns while the
+   side face widens to match. A soft shadow on the shelf tightens as a
+   chip drops, which is what actually sells the height of the fall. */
+
+function cubeFaces(ctx, q, scale) {
+  var h = q.size / 2 * scale;
+  var hw = h * (0.70 + 0.30 * Math.abs(Math.cos(q.yaw)));
+  var dep = h * (0.22 + 0.34 * Math.abs(Math.sin(q.yaw)));
+  var sgn = Math.cos(q.yaw) >= 0 ? 1 : -1;
+  var dx = dep * sgn, dy = -dep * 0.85;
+  var ex = sgn * hw;
+
+  ctx.fillStyle = q.top;
+  ctx.beginPath();
+  ctx.moveTo(-hw, -h);
+  ctx.lineTo(hw, -h);
+  ctx.lineTo(hw + dx, -h + dy);
+  ctx.lineTo(-hw + dx, -h + dy);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = q.side;
+  ctx.beginPath();
+  ctx.moveTo(ex, -h);
+  ctx.lineTo(ex, h);
+  ctx.lineTo(ex + dx, h + dy);
+  ctx.lineTo(ex + dx, -h + dy);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = q.face;
+  roundRect(ctx, -hw, -h, hw * 2, h * 2, Math.max(1, Math.min(hw, h) * 0.26));
+  ctx.fill();
+
+  if (q.edge) {
+    ctx.strokeStyle = q.edge;
+    ctx.lineWidth = 1;
+    ctx.stroke();                    /* the front face, still in the path */
+    ctx.beginPath();
+    ctx.moveTo(-hw, -h); ctx.lineTo(-hw + dx, -h + dy);
+    ctx.lineTo(hw + dx, -h + dy); ctx.lineTo(hw, -h);
+    ctx.moveTo(hw, -h); ctx.lineTo(hw + dx, -h + dy);
+    ctx.lineTo(ex + dx, h + dy); ctx.lineTo(ex, h);
+    ctx.stroke();
+  }
+}
+
+function draw() {
+  fxCtx.clearRect(0, 0, shelf.w, shelf.h);
+
+  /* shadows first, under everything */
+  fxCtx.save();
+  fxCtx.fillStyle = '#000';
+  for (var i = 0; i < cubes.length; i++) {
+    var q = cubes[i];
+    if (q.delay) continue;
+    var up = shelf.floorY - (q.y + q.r);
+    if (up < 0) up = 0;
+    var t = up / 240; if (t > 1) t = 1;
+    var k = 1 - t * 0.65;
+    var a = 0.24 * (1 - t) * (q.state === 'pop' ? 1 - q.pop : 1);
+    if (a <= 0.01) continue;
+    fxCtx.globalAlpha = a;
+    fxCtx.beginPath();
+    fxCtx.ellipse(q.x, shelf.floorY - 1, q.size * 0.55 * k, q.size * 0.19 * k, 0, 0, Math.PI * 2);
+    fxCtx.fill();
+  }
+  fxCtx.restore();
+
+  /* lower cubes paint last, so a pile reads front to back */
+  cubes.sort(function (a, b) { return a.y - b.y; });
+
+  for (i = 0; i < cubes.length; i++) {
+    q = cubes[i];
+    var scale = q.state === 'pop' ? 1 - q.pop : 1;
+    if (q.size * scale <= 0.6) continue;
+    fxCtx.save();
+    fxCtx.globalAlpha = q.state === 'pop' ? Math.max(0, 1 - q.pop) : 1;
+    fxCtx.translate(q.x, q.y);
+    fxCtx.rotate(q.rot);
+    cubeFaces(fxCtx, q, scale);
+    fxCtx.restore();
+  }
+
+  drawCombo(fxCtx);
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -626,6 +1237,221 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.arcTo(x, y + h, x, y, r);
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
+}
+
+
+/* ---------------- the combo badge ----------------
+   A number in the middle of the board with rings turning around it, the
+   way a planet's rings sit at their own tilt rather than flat to you.
+   Each ring is a real circle in three dimensions, spun about one fixed
+   axis picked at random when the ring is added, so no two turn the same
+   way. Drawn in two halves -- the half behind the number first, the half
+   in front of it last -- which is what makes it read as going around the
+   number rather than over it. */
+
+var comboLevel = 0;         /* what the badge reads; 0 means hidden */
+var comboMultShown = 1;
+var comboAlpha = 0;         /* fades in and out */
+var comboHot = 0;           /* frames left of the loud phase after a clear */
+var comboRings = [];
+var comboSpin = 0;          /* frames, drives every rotation */
+var comboCx = 0, comboCy = 0;
+var comboSize = 80;
+var comboFont = 'sans-serif';
+var comboInk = '#2f6b4f';
+var comboInkDim = '#1d4532';
+var MAX_RINGS = 5;   /* more than this and it reads as scribble */
+var HOT_FRAMES = 75;
+
+function addRing() {
+  if (comboRings.length >= MAX_RINGS) comboRings.shift();
+  /* An axis lying near the plane of the ring makes it tumble top over
+     bottom or side over side. An axis through the ring's own face would
+     spin it in place, which you cannot see. */
+  var a = Math.random() * Math.PI * 2;
+  var z = (Math.random() - 0.5) * 0.5;
+  var len = Math.sqrt(1 + z * z);
+  comboRings.push({
+    u: [Math.cos(a) / len, Math.sin(a) / len, z / len],
+    phase: Math.random() * Math.PI * 2,
+    speed: (0.010 + Math.random() * 0.016) * (Math.random() < 0.5 ? -1 : 1),
+    radius: 1 + comboRings.length * 0.11 + Math.random() * 0.07,
+    grow: 0
+  });
+}
+
+function comboHit(level, mult) {
+  comboLevel = level;
+  comboMultShown = mult;
+  comboHot = HOT_FRAMES;
+  if (mult > 1) startFx();        /* the badge needs the frame loop too */
+}
+
+function comboBreak() {
+  comboLevel = 0;                 /* the fade is driven by comboAlpha */
+}
+
+/* Undo puts the chain back where it was, rings and all, rather than
+   quietly cancelling it: taking a move back should cost nothing. */
+function comboRestore(level) {
+  comboReset();
+  combo = level;
+  if (level >= 2) {
+    comboLevel = level;
+    for (var i = 1; i < level && i <= MAX_RINGS; i++) addRing();
+    for (var k = 0; k < comboRings.length; k++) comboRings[k].grow = 1;
+    comboAlpha = 1;
+    startFx();
+  }
+}
+
+function comboReset() {
+  combo = 0;
+  comboLevel = 0;
+  comboAlpha = 0;
+  comboHot = 0;
+  comboRings.length = 0;
+}
+
+function comboVisible() {
+  return comboAlpha > 0.002 || comboLevel >= 2;
+}
+
+function comboStep() {
+  var want = (comboLevel >= 2 && !gameOver) ? 1 : 0;
+  comboAlpha += (want - comboAlpha) * 0.12;
+  if (want === 0 && comboAlpha < 0.01) {
+    comboAlpha = 0;
+    comboRings.length = 0;
+  }
+  if (comboHot > 0) comboHot--;
+  comboSpin++;
+  for (var i = 0; i < comboRings.length; i++) {
+    var r = comboRings[i];
+    r.phase += r.speed;
+    if (r.grow < 1) r.grow = Math.min(1, r.grow + 0.06);
+  }
+}
+
+/* Rodrigues: turn a point about a unit axis. */
+function spinPoint(px, py, pz, u, a, out) {
+  var ca = Math.cos(a), sa = Math.sin(a);
+  var d = (u[0] * px + u[1] * py + u[2] * pz) * (1 - ca);
+  out[0] = px * ca + (u[1] * pz - u[2] * py) * sa + u[0] * d;
+  out[1] = py * ca + (u[2] * px - u[0] * pz) * sa + u[1] * d;
+  out[2] = pz * ca + (u[0] * py - u[1] * px) * sa + u[2] * d;
+}
+
+var _p = [0, 0, 0];
+var RING_PTS = 48;
+var RING_D = 340;          /* eye distance, for the perspective */
+
+function drawRing(ctx, ring, cx, cy, R, colour, alpha, front) {
+  var started = false, i, th, s, x, y;
+  ctx.beginPath();
+  for (i = 0; i <= RING_PTS; i++) {
+    th = i / RING_PTS * Math.PI * 2;
+    spinPoint(Math.cos(th) * R, Math.sin(th) * R, 0, ring.u, ring.phase, _p);
+    if ((_p[2] <= 0) !== front) { started = false; continue; }
+    s = RING_D / (RING_D + _p[2]);
+    x = cx + _p[0] * s;
+    y = cy + _p[1] * s;
+    if (started) ctx.lineTo(x, y); else { ctx.moveTo(x, y); started = true; }
+  }
+  ctx.strokeStyle = colour;
+  ctx.globalAlpha = alpha * (front ? 0.92 : 0.2);
+  ctx.lineWidth = front ? 2.6 : 1.6;
+  ctx.stroke();
+}
+
+/* At five in a row the number stops being a flat label and becomes a
+   solid object: it turns about its upright axis and tips top over bottom
+   at the same time, with its own thickness drawn behind the face. The
+   squash on each axis is just the cosine of how far it has turned, and
+   the thickness is drawn in screen space so it does not squash with it. */
+function easeSpin(a) {
+  return a - 0.42 * Math.sin(2 * a);
+}
+
+function drawComboNumber(ctx, label, cx, cy, size, solid, face, side) {
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '800 ' + Math.round(size) + 'px ' + comboFont;
+
+  if (!solid) {
+    ctx.fillStyle = face;
+    ctx.fillText(label, cx, cy);
+    return;
+  }
+
+  /* It turns the whole way round, but not at a constant rate: a - k sin 2a
+     slows it near face-on and flicks it through edge-on, so the number is
+     legible nearly all the time and still clearly a solid object turning.
+     At a constant rate it spent long enough edge-on to be an unreadable
+     sliver, which is no good for something whose job is to tell you a
+     count. */
+  var yaw = easeSpin(comboSpin * 0.05);
+  var pitch = easeSpin(comboSpin * 0.034);
+  var sx = Math.max(0.1, Math.abs(Math.cos(yaw)));
+  var sy = Math.max(0.16, Math.abs(Math.cos(pitch)));
+  var depth = size * 0.19;
+  var ex = Math.sin(yaw) * depth;
+  var ey = -Math.sin(pitch) * depth;
+  var steps = 20, k;          /* enough copies that the edge looks solid */
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = side;
+  for (k = steps; k >= 1; k--) {
+    ctx.save();
+    ctx.translate(ex * k / steps, ey * k / steps);
+    ctx.scale(sx, sy);
+    ctx.fillText(label, 0, 0);
+    ctx.restore();
+  }
+  ctx.fillStyle = face;
+  ctx.save();
+  ctx.scale(sx, sy);
+  ctx.fillText(label, 0, 0);
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawCombo(ctx) {
+  if (comboAlpha <= 0.002) return;
+
+  var level = comboLevel >= 2 ? comboLevel : 2;
+  var label = level + 'x';
+  var hot = comboHot / HOT_FRAMES;                 /* 1 just after a clear */
+  var size = comboSize * (0.84 + 0.3 * hot);
+  var alpha = comboAlpha * (0.55 + 0.45 * hot);
+
+  /* Still at two in a row. From three it buzzes, and harder the longer
+     the chain runs. */
+  var buzz = level >= 3 ? Math.min(10, (level - 2) * 1.7) * (0.5 + 0.5 * hot) : 0;
+  var jx = (Math.random() - 0.5) * 2 * buzz;
+  var jy = (Math.random() - 0.5) * 2 * buzz;
+  var cx = comboCx + jx * 0.45;
+  var cy = comboCy + jy * 0.45;
+
+  var ringR = size * (0.82 + 0.1 * hot);
+  var i, r;
+
+  ctx.save();
+  for (i = 0; i < comboRings.length; i++) {
+    r = comboRings[i];
+    drawRing(ctx, r, cx, cy, ringR * r.radius * r.grow, comboInk, alpha, false);
+  }
+
+  ctx.globalAlpha = alpha;
+  drawComboNumber(ctx, label, comboCx + jx, comboCy + jy, size,
+                  level >= 5, comboInk, comboInkDim);
+
+  for (i = 0; i < comboRings.length; i++) {
+    r = comboRings[i];
+    drawRing(ctx, r, cx, cy, ringR * r.radius * r.grow, comboInk, alpha, true);
+  }
+  ctx.restore();
 }
 
 /* ---------------- rendering ---------------- */
@@ -738,9 +1564,22 @@ function render() {
   hintBtn.disabled = gameOver;
 }
 
-function say(msg, good) {
+/* say() is heard, not seen. The game used to narrate every move on screen
+   -- "Now drop it on the board", "Move taken back" -- which reads as a
+   tutorial that never ends, and none of the big titles do it. The words
+   still reach anyone running a screen reader, who has nothing else to go
+   on; they just no longer sit under the board describing what is plainly
+   visible. */
+function say(msg) {
+  announceEl.textContent = msg;
+}
+
+/* shout() is the visible line, and it is spent only on something worth
+   saying: a clear big enough to be an achievement, or a combo. */
+function shout(msg, good) {
   statusEl.textContent = msg;
   statusEl.className = 'status' + (good ? ' good' : '');
+  announceEl.textContent = msg;
 }
 
 function showOverlay() {
@@ -791,7 +1630,7 @@ function selectSlot(s) {
   selected = s;
   hintCells = [];
   if (!anyPlacement(tray[s].cells)) say('This one will not fit. Try another.');
-  else say('Now drop it on the board.');
+  else say('Picked up. Now drop it on the board.');
   render();
 }
 
@@ -990,11 +1829,13 @@ function newGame() {
   flash = [];
   cubes.length = 0;
   resetShelf();
+  comboReset();
   gameOver = false;
   clearDoom();
   refill();
   hideOverlay();
-  say('New game. Drag a piece onto the board.');
+  shout('', false);
+  say('New game.');
   render();
   save();
 }
@@ -1023,8 +1864,9 @@ function start() {
   applyPrefs();
   if (!resumed) {
     refill();
-    say('Drag a piece onto the board, or tap it, then tap the board.');
+    say('New game. Drag a piece onto the board, or tap a piece then tap the board.');
   } else {
+    shout('', false);
     say('Welcome back. Your game is where you left it.');
     if (!movesLeft()) { gameOver = true; showOverlay(); }
   }

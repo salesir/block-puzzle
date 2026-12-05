@@ -8,3 +8,6 @@ desktop.ini
 .vscode/
 .idea/
 *.log
+
+# a brief for a different project, not part of this game
+NEXT-GAME-PROMPT.md

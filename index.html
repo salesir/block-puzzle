@@ -44,7 +44,8 @@
 
       <div class="center">
         <div id="board" class="board" role="group" aria-label="Puzzle board" tabindex="0"></div>
-        <p id="status" class="status" aria-live="polite">Drag a piece onto the board, or tap it, then tap the board.</p>
+        <p id="status" class="status" aria-hidden="true"></p>
+          <p id="announce" class="sr-only" aria-live="polite"></p>
       </div>
 
       <div class="pieces">
